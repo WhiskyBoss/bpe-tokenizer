@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BPE 分詞器訓練場 BPE Tokenizer｜從語料學合併規則</title>
+<style>
+:root{--bg:#10131c;--panel:#1a1f2e;--panel2:#232a3f;--ink:#e9edf7;--mut:#9fabc4;--acc:#ffb454;--acc2:#5fd0c5;--line:#323c57}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1180px;margin:0 auto}
+h1{margin:0 0 4px;font-size:1.55rem}h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);margin:0 0 10px;font-size:.95rem}
+.warn{background:#3a2c14;border:1px solid #8a6a2f;border-radius:10px;padding:10px 14px;font-size:.9rem;margin:10px 0}
+.warn b{color:var(--acc)}
+main{max-width:1180px;margin:0 auto;padding:8px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{margin:0 0 10px;font-size:1.05rem}.card h2 .en{color:var(--mut);font-size:.8rem;font-weight:500}
+textarea,input[type=text]{width:100%;background:#12172a;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:.98rem;font-family:inherit}
+textarea{min-height:150px;resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 13px;font-size:.92rem;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc2);color:#06231f;border-color:var(--acc2);font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=range]{accent-color:var(--acc);flex:1;min-width:120px}
+label{font-size:.9rem;color:var(--mut)}
+.stat{font-variant-numeric:tabular-nums;color:var(--acc2);font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;vertical-align:top}
+th{color:var(--mut);font-weight:600}
+.merge-scroll{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:0 8px}
+tr.latest td{background:#2c2413}
+.tok{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:3px 7px;margin:2px;font-size:.95rem;white-space:pre-wrap;word-break:break-all}
+.tok small{display:block;color:var(--mut);font-size:.68rem;text-align:center;font-variant-numeric:tabular-nums}
+.tok .bytes{color:var(--acc);font-family:ui-monospace,monospace;font-size:.8rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0}
+.kpi{background:#12172a;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.kpi .v{font-size:1.25rem;font-weight:700;color:var(--acc2);font-variant-numeric:tabular-nums}
+.kpi .k{font-size:.8rem;color:var(--mut)}
+.badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.85rem;font-weight:700}
+.badge.ok{background:#123c2e;color:#6fe3b4}.badge.bad{background:#4a1d24;color:#ff9db0}
+.mono{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.88rem;word-break:break-all}
+.small{font-size:.87rem;color:var(--mut)}
+details{margin-top:6px}summary{cursor:pointer;color:var(--acc2)}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>BPE 分詞器訓練場 <span class="en">BPE Tokenizer Trainer</span></h1>
+<p class="sub">貼上你自己的語料，親手訓練一個 Byte-Pair Encoding 分詞器：一步步看它統計最常見的相鄰配對、合併成新 token，再用學到的規則把任意文字切成 tokens 並還原。</p>
+<div class="warn">⚠️ <b>誠實標示：</b>這是<b>位元組層級（byte-level）BPE</b>，和 GPT 系列同路線：文字先轉成 UTF-8 位元組（初始詞彙 256 個位元組），所以任何字元——包括中文、emoji、沒見過的字——都能無損編碼與還原，不會有 &lt;unk&gt;。但這裡是<b>教學尺度</b>：語料只有幾百字、合併幾百次，真實模型（如 GPT-4）是在 TB 級語料上學約十萬次合併。演算法本身是真的，規模是玩具的。</div>
+</header>
+<main>
+<div>
+<section class="card">
+<h2>1. 訓練語料 <span class="en">training corpus</span></h2>
+<textarea id="corpus" aria-label="訓練語料"></textarea>
+<div class="row small">
+<span>字元數 <span class="stat" id="corpusChars">0</span></span>
+<span>UTF-8 位元組 <span class="stat" id="corpusBytes">0</span></span>
+<span>（中文一字通常 3 bytes，所以初始 token 數會比字元數多）</span>
+</div>
+<div class="row">
+<label for="merges">合併次數 merges <span class="stat" id="mergesVal">200</span></label>
+<input type="range" id="merges" min="0" max="500" step="10" value="200">
+</div>
+<div class="row">
+<button id="btnTrain" class="primary">▶ 訓練（動畫）</button>
+<button id="btnStep">單步合併</button>
+<button id="btnTrainAll">一次訓完</button>
+<button id="btnReset">重設</button>
+</div>
+<div class="grid">
+<div class="kpi"><div class="v" id="kMerges">0</div><div class="k">已學合併規則</div></div>
+<div class="kpi"><div class="v" id="kVocab">256</div><div class="k">詞彙大小 vocab（256 + 合併數）</div></div>
+<div class="kpi"><div class="v" id="kCorpusTok">—</div><div class="k">語料 token 數</div></div>
+<div class="kpi"><div class="v" id="kRatio">—</div><div class="k">壓縮比 bytes / token</div></div>
+</div>
+<p class="small" id="trainStatus">尚未訓練：目前每個位元組就是一個 token。按「單步合併」可以一步步看它學了什麼。</p>
+</section>
+<section class="card" style="margin-top:14px">
+<h2>2. 編碼任意文字 <span class="en">encode / decode</span></h2>
+<textarea id="encodeInput" style="min-height:80px" aria-label="要編碼的文字">台灣的珍珠奶茶很有名，tokenizer 會把常見詞切成一個 token。</textarea>
+<div class="row">
+<button id="btnEncode" class="primary">編碼 Encode</button>
+<span class="small">用目前已學到的合併規則，依學習順序（rank）套用。</span>
+</div>
+<div id="tokenOut"></div>
+<div id="encodeStats"></div>
+</section>
+</div>
+<div>
+<section class="card">
+<h2>合併規則表 <span class="en">merge list, in learned order</span></h2>
+<p class="small">每一列是一次合併：把最常相鄰出現的兩個 token 合成一個新 token。越早學的規則，編碼時越優先套用。</p>
+<div class="merge-scroll">
+<table><thead><tr><th>#</th><th>合併 A + B</th><th>新 token</th><th>次數</th></tr></thead>
+<tbody id="mergeBody"><tr><td colspan="4" class="small">尚無合併規則</td></tr></tbody></table>
+</div>
+</section>
+<section class="card" style="margin-top:14px">
+<h2>方法說明 <span class="en">how BPE works</span></h2>
+<details open><summary>訓練：數配對、合併、重複</summary>
+<p class="small">把語料轉成 UTF-8 位元組序列。每一輪統計所有相鄰 token 配對的出現次數，把最常見的一對合併成新 token（新 id = 256 + 第幾次合併），記錄規則後重複，直到達到指定的合併次數或沒有配對可合併。常見的中文詞（如「台灣」「的」）會逐漸被合成單一 token；罕見字則停留在位元組片段。</p></details>
+<details><summary>編碼：依 rank 套用規則</summary>
+<p class="small">新文字先拆成位元組，然後反覆找出「目前序列中 rank 最小（最早學到）的配對」並全部合併，直到沒有任何規則可套用。解碼則是把每個 token 的位元組串起來再做 UTF-8 解碼——所以 encode → decode 永遠精確還原原文。</p></details>
+<details><summary>為什麼中文一開始很「貴」？</summary>
+<p class="small">UTF-8 中一個常用漢字是 3 bytes。未訓練時一個漢字 = 3 個 token；訓練後常見字/詞合成 1 個 token，這就是壓縮比上升、也是真實 LLM 對不同語言計費與上下文長度不公平的根源之一。試試把合併次數拉到 0 再編碼同一句話比較看看。</p></details>
+</section>
+</div>
+</main>
+<footer>
+<p><b>免責聲明 Disclaimer：</b>本頁為教育與示範用途的簡化實作。BPE 訓練與編解碼為真實演算法，但語料與詞彙規模為教學尺度，與任何商業模型的分詞器結果不同；壓縮統計僅反映本頁語料，不應作為成本估算依據。所有運算都在你的瀏覽器本機進行，不上傳任何文字。</p>
+</footer>
+<script>
+"use strict";
+/* ============ UTF-8 encode/decode (self-contained, no TextEncoder dependency) ============ */
+function utf8Encode(str){
+  var bytes=[];
+  for(var i=0;i<str.length;i++){
+    var cp=str.codePointAt(i);
+    if(cp>0xFFFF)i++; /* skip low surrogate */
+    if(cp<0x80)bytes.push(cp);
+    else if(cp<0x800){bytes.push(0xC0|(cp>>6),0x80|(cp&0x3F));}
+    else if(cp<0x10000){bytes.push(0xE0|(cp>>12),0x80|((cp>>6)&0x3F),0x80|(cp&0x3F));}
+    else{bytes.push(0xF0|(cp>>18),0x80|((cp>>12)&0x3F),0x80|((cp>>6)&0x3F),0x80|(cp&0x3F));}
+  }
+  return bytes;
+}
+function utf8Decode(bytes){
+  var out="",i=0;
+  while(i<bytes.length){
+    var b=bytes[i],cp,len;
+    if(b<0x80){cp=b;len=1;}
+    else if((b&0xE0)===0xC0){cp=b&0x1F;len=2;}
+    else if((b&0xF0)===0xE0){cp=b&0x0F;len=3;}
+    else if((b&0xF8)===0xF0){cp=b&0x07;len=4;}
+    else{out+="�";i++;continue;}
+    if(i+len>bytes.length){out+="�";break;}
+    var ok=true;
+    for(var j=1;j<len;j++){
+      var cb=bytes[i+j];
+      if((cb&0xC0)!==0x80){ok=false;break;}
+      cp=(cp<<6)|(cb&0x3F);
+    }
+    if(!ok){out+="�";i++;continue;}
+    out+=String.fromCodePoint(cp);
+    i+=len;
+  }
+  return out;
+}
+function isValidUtf8(bytes){
+  var i=0;
+  while(i<bytes.length){
+    var b=bytes[i],len;
+    if(b<0x80)len=1;else if((b&0xE0)===0xC0)len=2;
+    else if((b&0xF0)===0xE0)len=3;else if((b&0xF8)===0xF0)len=4;
+    else return false;
+    if(i+len>bytes.length)return false;
+    for(var j=1;j<len;j++)if((bytes[i+j]&0xC0)!==0x80)return false;
+    i+=len;
+  }
+  return true;
+}
+function charCount(str){return Array.from(str).length;}
+
+/* ============ BPE core ============ */
+function countPairs(ids){
+  var counts=new Map();
+  for(var i=0;i+1<ids.length;i++){
+    var key=ids[i]+","+ids[i+1];
+    counts.set(key,(counts.get(key)||0)+1);
+  }
+  return counts;
+}
+function bestPair(counts){
+  var best=null,bestCount=-1;
+  counts.forEach(function(c,key){
+    var parts=key.split(","),a=+parts[0],b=+parts[1];
+    if(c>bestCount||(c===bestCount&&best&&(a<best[0]||(a===best[0]&&b<best[1])))){
+      best=[a,b];bestCount=c;
+    }
+  });
+  return best?{pair:best,count:bestCount}:null;
+}
+function applyMerge(ids,pair,newId){
+  var out=[],i=0;
+  while(i<ids.length){
+    if(i+1<ids.length&&ids[i]===pair[0]&&ids[i+1]===pair[1]){out.push(newId);i+=2;}
+    else{out.push(ids[i]);i++;}
+  }
+  return out;
+}
+/* Trainer: step() performs exactly one merge so the UI can animate / single-step. */
+function createTrainer(corpus){
+  var vocab=new Map(); /* id -> byte array */
+  for(var i=0;i<256;i++)vocab.set(i,[i]);
+  var ids=utf8Encode(corpus);
+  var merges=[]; /* {pair:[a,b], newId, count} in learned order */
+  return {
+    vocab:vocab,merges:merges,
+    get ids(){return ids;},
+    get vocabSize(){return vocab.size;},
+    step:function(){
+      if(ids.length<2)return null;
+      var best=bestPair(countPairs(ids));
+      if(!best||best.count<2)return null; /* nothing repeats: stop */
+      var newId=256+merges.length;
+      vocab.set(newId,vocab.get(best.pair[0]).concat(vocab.get(best.pair[1])));
+      ids=applyMerge(ids,best.pair,newId);
+      var rec={pair:best.pair,newId:newId,count:best.count,rank:merges.length};
+      merges.push(rec);
+      return rec;
+    },
+    train:function(numMerges){
+      var done=0;
+      while(done<numMerges&&this.step())done++;
+      return done;
+    }
+  };
+}
+function trainBPE(corpus,numMerges){
+  var t=createTrainer(corpus);
+  t.train(numMerges);
+  return t;
+}
+/* Encode: repeatedly merge the lowest-rank pair present. */
+function encode(text,merges){
+  var ids=utf8Encode(text);
+  if(!merges.length||ids.length<2)return ids;
+  var rank=new Map();
+  merges.forEach(function(m,i){rank.set(m.pair[0]+","+m.pair[1],i);});
+  while(ids.length>=2){
+    var bestRank=Infinity,bestPairFound=null;
+    for(var i=0;i+1<ids.length;i++){
+      var r=rank.get(ids[i]+","+ids[i+1]);
+      if(r!==undefined&&r<bestRank){bestRank=r;bestPairFound=[ids[i],ids[i+1]];}
+    }
+    if(!bestPairFound)break;
+    ids=applyMerge(ids,bestPairFound,merges[bestRank].newId);
+  }
+  return ids;
+}
+function decode(ids,vocab){
+  var bytes=[];
+  ids.forEach(function(id){
+    var b=vocab.get(id);
+    if(b)for(var i=0;i<b.length;i++)bytes.push(b[i]);
+  });
+  return utf8Decode(bytes);
+}
+function tokenBytes(id,vocab){return vocab.get(id)||[];}
+function tokenDisplay(id,vocab){
+  var bytes=tokenBytes(id,vocab);
+  if(isValidUtf8(bytes)){
+    var s=utf8Decode(bytes);
+    if(s===" ")return "␣";
+    if(s==="\n")return "↵";
+    if(s==="\t")return "⇥";
+    return s;
+  }
+  return bytes.map(function(b){return b.toString(16).toUpperCase().padStart(2,"0");}).join(" ");
+}
+function compressionStats(text,ids){
+  var bytes=utf8Encode(text).length,chars=charCount(text);
+  return {chars:chars,bytes:bytes,tokens:ids.length,
+    bytesPerToken:ids.length?bytes/ids.length:0,
+    charsPerToken:ids.length?chars/ids.length:0,
+    charLevelTokens:chars};
+}
+
+/* ============ UI ============ */
+var DEFAULT_CORPUS=[
+"台灣是一個美麗的島嶼，台灣的人民熱情好客。台北是台灣的首都，台北的夜市有許多美食：珍珠奶茶、牛肉麵、小籠包和蚵仔煎。珍珠奶茶是台灣最有名的飲料，珍珠奶茶從台中發源，現在全世界都喝得到珍珠奶茶。",
+"語言模型需要先把文字切成 token。分詞器把常見的詞合併成一個 token，把罕見的字拆成片段。中文的詞彙很多，英文的單字也很多。好的分詞器可以讓模型用更少的 token 表達同樣的文字。",
+"機器學習是人工智慧的一個分支，深度學習是機器學習的一種方法。神經網路從資料中學習，語言模型從文字中學習。訓練資料越多，模型通常越好；但是訓練也需要很多時間和電力。",
+"The quick brown fox jumps over the lazy dog. The dog was not amused. Tokenizers split text into tokens, and common words become single tokens. The more text the tokenizer sees, the better the merges it learns. Learning merges from data is the heart of byte pair encoding.",
+"春天來了，花開了，天氣變暖了。夏天很熱，秋天很涼，冬天很冷。台灣的夏天常常下雨，台灣的冬天比較溫暖。人們喜歡在春天賞花，在夏天吃冰，在秋天登山，在冬天泡溫泉。",
+"學習程式設計需要耐心。程式設計師寫程式，程式把資料變成資訊。資料科學家分析資料，工程師建造系統。無論是中文還是英文，文字都是人類傳遞知識的工具，知識讓社會進步。"
+].join("\n");
+var $=function(id){return document.getElementById(id);};
+var state={trainer:null,playing:false,timer:null,targetMerges:200};
+var TOK_COLORS=["#2b3a5e","#3d2f52","#173f3a","#4a3319","#40262e","#274035","#33365e","#4a3a17"];
+
+function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
+function corpusStats(){
+  var text=$("corpus").value;
+  $("corpusChars").textContent=charCount(text);
+  $("corpusBytes").textContent=utf8Encode(text).length;
+}
+function resetTrainer(){
+  stopPlaying();
+  state.trainer=createTrainer($("corpus").value);
+  renderMerges();renderKPIs();
+  $("trainStatus").textContent="尚未訓練：目前每個位元組就是一個 token。按「單步合併」可以一步步看它學了什麼。";
+  encodeCurrent();
+}
+function renderKPIs(){
+  var t=state.trainer,bytes=utf8Encode($("corpus").value).length;
+  $("kMerges").textContent=t.merges.length;
+  $("kVocab").textContent=t.vocabSize;
+  $("kCorpusTok").textContent=t.ids.length;
+  $("kRatio").textContent=t.ids.length?(bytes/t.ids.length).toFixed(2):"—";
+}
+function renderMerges(){
+  var t=state.trainer,body=$("mergeBody");
+  if(!t.merges.length){body.innerHTML='<tr><td colspan="4" class="small">尚無合併規則</td></tr>';return;}
+  var html="";
+  t.merges.forEach(function(m,i){
+    var a=tokenDisplay(m.pair[0],t.vocab),b=tokenDisplay(m.pair[1],t.vocab),n=tokenDisplay(m.newId,t.vocab);
+    html+='<tr'+(i===t.merges.length-1?' class="latest"':"")+'><td>'+(i+1)+"</td><td>"+
+      esc(a)+" + "+esc(b)+'</td><td><b>'+esc(n)+'</b> <span class="small">#'+m.newId+"</span></td><td>"+m.count+"</td></tr>";
+  });
+  body.innerHTML=html;
+  var sc=body.closest(".merge-scroll");if(sc)sc.scrollTop=sc.scrollHeight;
+}
+function afterStep(rec){
+  renderMerges();renderKPIs();
+  if(rec){
+    var t=state.trainer;
+    $("trainStatus").textContent="第 "+(rec.rank+1)+" 次合併：「"+tokenDisplay(rec.pair[0],t.vocab)+
+      "」+「"+tokenDisplay(rec.pair[1],t.vocab)+"」→「"+tokenDisplay(rec.newId,t.vocab)+
+      "」（出現 "+rec.count+" 次），語料剩 "+t.ids.length+" 個 token。";
+  }
+  encodeCurrent();
+}
+function stepOnce(){
+  var rec=state.trainer.step();
+  if(!rec)$("trainStatus").textContent="沒有重複出現的配對可合併了（或語料太短），訓練自然結束。";
+  afterStep(rec);
+  return rec;
+}
+function stopPlaying(){
+  state.playing=false;
+  if(state.timer){clearInterval(state.timer);state.timer=null;}
+  $("btnTrain").textContent="▶ 訓練（動畫）";
+}
+function trainAnimated(){
+  if(state.playing){stopPlaying();return;}
+  var target=+$("merges").value;
+  if(state.trainer.merges.length>=target)resetTrainer();
+  state.playing=true;$("btnTrain").textContent="⏸ 暫停";
+  state.timer=setInterval(function(){
+    var rec=null,batch=Math.max(1,Math.round(target/60));
+    for(var i=0;i<batch&&state.trainer.merges.length<target;i++){
+      rec=state.trainer.step();if(!rec)break;
+    }
+    afterStep(rec);
+    if(!rec||state.trainer.merges.length>=target)stopPlaying();
+  },60);
+}
+function encodeCurrent(){
+  var text=$("encodeInput").value,t=state.trainer;
+  var ids=encode(text,t.merges);
+  var html="";
+  ids.forEach(function(id,i){
+    var bytes=tokenBytes(id,t.vocab),valid=isValidUtf8(bytes);
+    var disp=tokenDisplay(id,t.vocab);
+    html+='<span class="tok" style="background:'+TOK_COLORS[i%TOK_COLORS.length]+'">'+
+      (valid?esc(disp):'<span class="bytes">〈'+esc(disp)+'〉</span>')+
+      "<small>"+id+"</small></span>";
+  });
+  $("tokenOut").innerHTML=html||'<span class="small">（空字串）</span>';
+  var st=compressionStats(text,ids);
+  var back=decode(ids,t.vocab),roundTrip=back===text;
+  $("encodeStats").innerHTML=
+    '<div class="grid">'+
+    '<div class="kpi"><div class="v">'+st.tokens+'</div><div class="k">BPE token 數</div></div>'+
+    '<div class="kpi"><div class="v">'+st.charLevelTokens+'</div><div class="k">字元級 token 數（逐字切）</div></div>'+
+    '<div class="kpi"><div class="v">'+st.bytes+'</div><div class="k">位元組級 token 數（未訓練）</div></div>'+
+    '<div class="kpi"><div class="v">'+st.bytesPerToken.toFixed(2)+'</div><div class="k">壓縮比 bytes / token</div></div>'+
+    '<div class="kpi"><div class="v">'+st.charsPerToken.toFixed(2)+'</div><div class="k">每 token 平均字元數</div></div>'+
+    "</div>"+
+    '<p class="small">Token IDs：<span class="mono">['+ids.join(", ")+"]</span></p>"+
+    '<p class="small">解碼還原：<span class="badge '+(roundTrip?"ok":"bad")+'">'+
+    (roundTrip?"✓ 與原文完全一致":"✗ 不一致")+"</span></p>"+
+    '<p class="mono">'+esc(back)+"</p>";
+  return ids;
+}
+function init(){
+  $("corpus").value=DEFAULT_CORPUS;
+  corpusStats();
+  state.trainer=createTrainer(DEFAULT_CORPUS);
+  renderMerges();renderKPIs();
+  $("corpus").addEventListener("input",function(){corpusStats();resetTrainer();});
+  $("merges").addEventListener("input",function(){$("mergesVal").textContent=$("merges").value;});
+  $("btnStep").addEventListener("click",function(){stopPlaying();stepOnce();});
+  $("btnTrain").addEventListener("click",trainAnimated);
+  $("btnTrainAll").addEventListener("click",function(){
+    stopPlaying();
+    var target=+$("merges").value;
+    if(state.trainer.merges.length>=target)resetTrainer();
+    var last=null;
+    while(state.trainer.merges.length<target){last=state.trainer.step();if(!last)break;}
+    afterStep(last);
+    if(!last)$("trainStatus").textContent="沒有重複出現的配對可合併了，訓練自然結束（共 "+state.trainer.merges.length+" 次合併）。";
+  });
+  $("btnReset").addEventListener("click",resetTrainer);
+  $("btnEncode").addEventListener("click",encodeCurrent);
+  $("encodeInput").addEventListener("input",encodeCurrent);
+  encodeCurrent();
+}
+init();
+
+window.__app={state:state,DEFAULT_CORPUS:DEFAULT_CORPUS,
+  utf8Encode:utf8Encode,utf8Decode:utf8Decode,isValidUtf8:isValidUtf8,charCount:charCount,
+  countPairs:countPairs,bestPair:bestPair,applyMerge:applyMerge,
+  createTrainer:createTrainer,trainBPE:trainBPE,encode:encode,decode:decode,
+  tokenBytes:tokenBytes,tokenDisplay:tokenDisplay,compressionStats:compressionStats,
+  stepOnce:stepOnce,resetTrainer:resetTrainer,encodeCurrent:encodeCurrent};
+</script>
+</body>
+</html>
